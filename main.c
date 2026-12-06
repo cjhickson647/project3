@@ -20,6 +20,7 @@
 
 #define BUF_SIZE 1100          /* the largest overlay packet is 1,028 bytes */
 #define POLL_MS  1000          /* wake up every second so we never block forever */
+#define MAXPAYLOAD 1000        //max bytes to be read/sent at once
 
 static volatile sig_atomic_t stop = 0;
 static void on_sigint(int s) { 
@@ -32,10 +33,66 @@ static void on_sigint(int s) {
  * Read send_config.txt, send the file size, then the file in 1,000-byte chunks. */
 
 static void host_send_file(const struct config *cfg, int me, int sock) {
+    //assume host WILL have send_config.txt
+    FILE *in = fopen("send_config.txt", "rb");
+    if (!in) { perror("send_config.txt"); return 1; }
+    
+    //hold send_config.txt info
+    char destOvIP*;
+    char srcP*;
+    char destOvUDP*;
+
+    //read send_config.txt destination overlay IP, the source port, and then the destination port for the overlay UDP header
+    if(fscanf(in, "%s %s %s", &destOvIP, &srcP, &destOvUDP) = 0) {
+        //if the file didn't open/all the info wasn't there
+        perror("fscanf send_config.txt");
+        return 1;
+    }
+
+    //close send_config.txt
+    fclose(in);
+
+    /*find the size of send_body.txt. Jump to the end with fseek, read the position with ftell, 
+    then go back to the start with rewind. */
+    //assume host WILL have send_body.txt
+    FILE *in = fopen("send_body.txt", "rb");
+    if (!in) { perror("send_body.txt"); return 1; }
+
+    if (fseek(in, 0, SEEK_END) != 0) {
+        perror("fseek");
+        fclose(in);
+        return 1;
+    }
+
+    //get the size of the body file
+    char size* = (char *) ftell(in); //gulp
+
+
+    //send size ALLEGEDLY
+    int n = cs3516_send(sock, size, (int *) size, sizeof size, /*idk where it goes...*/);
+
+    rewind(in); //go back to file beginning
+
+    //open "received" so that bytes are APPENDED and treated as binary.
+    FILE *out = fopen("received", "ab");
+    if (!out) { perror("received"); return 1; }
+
+    unsigned char buf[MAXPAYLOAD];
+    size_t n;
+    int packets = 0;
+    /* TODO 3: loop: read up to MAXPAYLOAD bytes with fread (what does it return?),
+     *         write exactly the bytes you read to out with fwrite, count the packet.
+     *         Stop when fread returns 0. */
+
+    while((n = fread(buf, 1, MAXPAYLOAD, in)) > 0) {
+        if(fwrite(buf, n, MAXPAYLOAD, out) != 0) {
+            packets++;
+        }
+    }
+
     (void)cfg; 
     (void)me; 
     (void)sock;
-    printf("host_send_file: TODO\n");
 }
 
 /* ---------- TODO 2 : host receives a packet ----------
