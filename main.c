@@ -11,7 +11,11 @@
  * You fill in the four functions marked TODO. Search for "TODO" to find them.
  */
 #include <stdio.h>
+#include <stdbool.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/ip.h>
+#include <netinet/udp.h>
 #include <signal.h>
 #include <poll.h>
 #include <unistd.h>
@@ -28,57 +32,134 @@ static void on_sigint(int s) {
      stop = 1; 
 }
 
+
+// make the packet
+int build_packet(unsigned char *buf, const char *src, const char *dst,
+                 uint16_t ident, uint8_t ttl, uint16_t sport, uint16_t dport,
+                 const void *payload, int plen) {
+
+    if (plen < 0 || plen > MAXPAYLOAD)
+        return -1;
+
+    struct iphdr  *ip  = (struct iphdr *)buf;
+    struct udphdr *udp = (struct udphdr *)(buf + sizeof(struct iphdr));
+    memset(buf, 0, sizeof(struct iphdr) + sizeof(struct udphdr));  /* zero: tos, flags, offset, checksums */
+
+    /* TODO 1: fill in the IPv4 header: version, ihl (header length in 32-bit words),
+     *         tot_len (whole packet length), id (the ident), ttl, protocol (UDP is 17).
+     *         saddr and daddr are already set for you below. */
+
+    ip->version = 4;
+    ip->ihl = 5;
+    ip->tot_len = htons(sizeof(struct iphdr) + sizeof(struct udphdr) + plen);
+    ip->id = htons(ident);
+    ip->ttl = ttl;
+    ip->protocol = 17;
+    ip->saddr = inet_addr(src);   /* already network order */
+    ip->daddr = inet_addr(dst);
+
+
+    /* TODO 2: fill in the UDP header: source port, dest port, len (UDP header + payload). */
+    udp->source = htons(sport);
+    udp->dest = htons(dport);
+    udp->len = htons(sizeof(struct udphdr) + plen);
+
+    memcpy(buf + sizeof(struct iphdr) + sizeof(struct udphdr), payload, plen);
+    return sizeof(struct iphdr) + sizeof(struct udphdr) + plen;
+}
+
+struct parsed_packet {
+    struct iphdr ip;
+    struct udphdr udp;
+    const unsigned char *payload;
+    int payload_len;
+};
+
+// unbuild the packet
+static int parse_packet(const char *buf, int n,
+                        struct parsed_packet *pkt) {
+    if (!buf || !pkt || n < 28)
+        return -1;
+
+    // Copy IPv4 header
+    memcpy(&pkt->ip, buf, sizeof(pkt->ip));
+
+    if (pkt->ip.version != 4 ||
+        pkt->ip.ihl != 5 ||
+        pkt->ip.protocol != 17)
+        return -1;
+
+    memcpy(&pkt->udp, buf + sizeof(struct iphdr),
+       sizeof(pkt->udp));
+
+    int ip_len = ntohs(pkt->ip.tot_len);
+    int udp_len = ntohs(pkt->udp.len);
+
+    if (ip_len != n || udp_len != n - 20)
+        return -1;
+
+    pkt->payload = (const unsigned char *)buf + 28;
+    pkt->payload_len = n - 28;
+
+    return 0;
+}
+
 /* ---------- TODO 1: host sends a file ----------
  * Called once, before the loop, on a host that has send_config.txt.
  * Read send_config.txt, send the file size, then the file in 1,000-byte chunks. */
 
 static void host_send_file(const struct config *cfg, int me, int sock) {
     //assume host WILL have send_config.txt
-    FILE *in = fopen("send_config.txt", "rb");
-    if (!in) { perror("send_config.txt"); return 1; }
+    FILE *config_in = fopen("send_config.txt", "rb");
+    if (!config_in) { perror("send_config.txt"); return; }
     
     //hold send_config.txt info
-    char destOvIP*;
-    char srcP*;
-    char destOvUDP*;
+    char *destOvIP = {0}; // setting it to 0 made compiler happy, lowk it prob needs to be defined differently
+    char *srcP = {0};
+    char *destOvUDP = {0};
 
     //read send_config.txt destination overlay IP, the source port, and then the destination port for the overlay UDP header
-    if(fscanf(in, "%s %s %s", &destOvIP, &srcP, &destOvUDP) = 0) {
+    if(fscanf(config_in, "%s %s %s", destOvIP, srcP, destOvUDP) == 0) {
         //if the file didn't open/all the info wasn't there
         perror("fscanf send_config.txt");
-        return 1;
+        return;
     }
 
     //close send_config.txt
-    fclose(in);
+    fclose(config_in);
 
     /*find the size of send_body.txt. Jump to the end with fseek, read the position with ftell, 
     then go back to the start with rewind. */
     //assume host WILL have send_body.txt
     FILE *in = fopen("send_body.txt", "rb");
-    if (!in) { perror("send_body.txt"); return 1; }
+    if (!in) { perror("send_body.txt"); return; }
 
     if (fseek(in, 0, SEEK_END) != 0) {
         perror("fseek");
         fclose(in);
-        return 1;
+        return;
     }
 
     //get the size of the body file
-    char size* = (char *) ftell(in); //gulp
+    char *size = (char *) ftell(in); //gulp
 
 
     //send size ALLEGEDLY
-    int n = cs3516_send(sock, size, (int *) size, sizeof size, /*idk where it goes...*/);
+    // apparently you are supposed to traverse the graph to find the host's router
+    // and that becomes the next ip
+    int n = cs3516_send(sock, size, sizeof size, inet_addr("67"));
 
     rewind(in); //go back to file beginning
 
+
+    // I think you are supposed to send the send_body and can probably get rid of most of this stuff
+
     //open "received" so that bytes are APPENDED and treated as binary.
     FILE *out = fopen("received", "ab");
-    if (!out) { perror("received"); return 1; }
+    if (!out) { perror("received"); return; }
 
     unsigned char buf[MAXPAYLOAD];
-    size_t n;
+    // size_t n;
     int packets = 0;
     /* TODO 3: loop: read up to MAXPAYLOAD bytes with fread (what does it return?),
      *         write exactly the bytes you read to out with fwrite, count the packet.
@@ -98,11 +179,98 @@ static void host_send_file(const struct config *cfg, int me, int sock) {
 /* ---------- TODO 2 : host receives a packet ----------
  * Called for every packet that arrives at a host. Append the data to "received".
  * Keep the counts you need for received_stats.txt. */
+// cfg = config file with graph of network
+// me = ip of host
+// buf = bytes from recv
+// n = number of bytes from recv
+static bool received_ids[65536] = {false};
+static int highest_id = -1;
+static int packet_count = 0;
+static uint32_t file_size = 0;
+static uint32_t received_bytes = 0;
+
 static void host_handle_packet(const struct config *cfg, int me, char *buf, int n) {
-    (void)cfg; 
+
+    /* TODO 2: open "received" so that bytes are APPENDED and treated as binary.
+     *         Which fopen mode does that? */
+
+    struct parsed_packet pkt;
+
+    if (parse_packet(buf, n, &pkt) != 0) {
+        fprintf(stderr, "Invalid overlay packet\n");
+        return;
+    }
+
+    uint16_t ident = ntohs(pkt.ip.id);
+
+    // Validate file-size announcement before counting it
+    if (ident == 0 && pkt.payload_len != 4)
+        return;
+
+    // Count every valid packet, including duplicates
+    packet_count++;
+
+    FILE *stats = fopen("received_stats.txt", "a");
+
+    if (stats) {
+        struct in_addr src = { .s_addr = pkt.ip.saddr };
+        struct in_addr dst = { .s_addr = pkt.ip.daddr };
+
+        char src_ip[INET_ADDRSTRLEN];
+        char dst_ip[INET_ADDRSTRLEN];
+
+        inet_ntop(AF_INET, &src, src_ip, sizeof(src_ip));
+        inet_ntop(AF_INET, &dst, dst_ip, sizeof(dst_ip));
+
+        fprintf(stats, "%s %s %u %u\n",
+                src_ip,
+                dst_ip,
+                ntohs(pkt.udp.source),
+                ntohs(pkt.udp.dest));
+
+        fclose(stats);
+    }
+
+    // Don't process duplicate packets again
+    if (received_ids[ident])
+        return;
+
+    received_ids[ident] = true;
+
+    if (ident > highest_id) {
+        highest_id = ident;
+    }
+
+    if (ident == 0) {
+        // File-size announcement
+        uint32_t network_size;
+        memcpy(&network_size, pkt.payload, sizeof(network_size));
+
+        file_size = ntohl(network_size);
+
+        printf("File size: %u bytes\n", file_size);
+        return;
+    }
+
+    // File-data packet
+    FILE *out = fopen("received", "ab");
+    if (!out) {
+        perror("received");
+        return;
+    }
+
+    size_t written = fwrite(pkt.payload, 1, pkt.payload_len, out);
+
+    if (written != (size_t)pkt.payload_len) {
+        perror("fwrite");
+    }
+
+    received_bytes += written;
+    fclose(out);
+
+    (void)cfg;
     (void)me;
     (void)buf;
-    printf("host_handle_packet: TODO (got %d bytes)\n", n);
 }
 
 /* ---------- TODO 3 : router forwards a packet ----------
@@ -123,7 +291,19 @@ static void router_handle_packet(const struct config *cfg, int me, int sock, cha
 static void host_finish(const struct config *cfg, int me) {
     (void)cfg; 
     (void)me;
-    printf("host_finish: TODO\n");
+    printf("File size: %u bytes\n", file_size);
+    printf("Packets received: %d\n", packet_count);
+    printf("Bytes received: %u\n", received_bytes);
+
+    printf("Missing packet IDs:");
+
+    for (int i = 0; i <= highest_id; i++) {
+        if (!received_ids[i]) {
+            printf(" %d", i);
+        }
+    }
+
+    printf("\n");
 }
 
 int main(int argc, char **argv) {
