@@ -21,6 +21,8 @@
 #include <unistd.h>
 #include "config.h"
 #include "cs3516sock_patched.h"
+#include <stdlib.h> //for atoi
+#include <time.h>
 
 #define BUF_SIZE 1100          /* the largest overlay packet is 1,028 bytes */
 #define POLL_MS  1000          /* wake up every second so we never block forever */
@@ -34,20 +36,18 @@ static void on_sigint(int s) {
 
 
 // make the packet
-int build_packet(unsigned char *buf, const char *src, const char *dst,
-                 uint16_t ident, uint8_t ttl, uint16_t sport, uint16_t dport,
-                 const void *payload, int plen) {
-
-    if (plen < 0 || plen > MAXPAYLOAD)
-        return -1;
+int build_packet(unsigned char *buf, const char *src, const char *dst, uint16_t ident, uint8_t ttl, uint16_t sport, uint16_t dport, const void *payload, int plen) {
+    if (plen < 0 || plen > MAXPAYLOAD){ 
+        return -1;                           
+    }
 
     struct iphdr  *ip  = (struct iphdr *)buf;
     struct udphdr *udp = (struct udphdr *)(buf + sizeof(struct iphdr));
     memset(buf, 0, sizeof(struct iphdr) + sizeof(struct udphdr));  /* zero: tos, flags, offset, checksums */
 
-    /* TODO 1: fill in the IPv4 header: version, ihl (header length in 32-bit words),
-     *         tot_len (whole packet length), id (the ident), ttl, protocol (UDP is 17).
-     *         saddr and daddr are already set for you below. */
+    /* fill in the IPv4 header: version, ihl (header length in 32-bit words),
+     * tot_len (whole packet length), id (the ident), ttl, protocol (UDP is 17).
+     * saddr and daddr are already set for you below. */
 
     ip->version = 4;
     ip->ihl = 5;
@@ -59,7 +59,7 @@ int build_packet(unsigned char *buf, const char *src, const char *dst,
     ip->daddr = inet_addr(dst);
 
 
-    /* TODO 2: fill in the UDP header: source port, dest port, len (UDP header + payload). */
+    //fill in the UDP header: source port, dest port, len (UDP header + payload). */
     udp->source = htons(sport);
     udp->dest = htons(dport);
     udp->len = htons(sizeof(struct udphdr) + plen);
@@ -104,73 +104,122 @@ static int parse_packet(const char *buf, int n,
     return 0;
 }
 
-/* ---------- TODO 1: host sends a file ----------
+/* --------- DONE 1: host sends a file ----------
  * Called once, before the loop, on a host that has send_config.txt.
  * Read send_config.txt, send the file size, then the file in 1,000-byte chunks. */
 
 static void host_send_file(const struct config *cfg, int me, int sock) {
     //assume host WILL have send_config.txt
     FILE *config_in = fopen("send_config.txt", "rb");
+    //if not error
     if (!config_in) { perror("send_config.txt"); return; }
     
     //hold send_config.txt info
-    char *destOvIP = {0}; // setting it to 0 made compiler happy, lowk it prob needs to be defined differently
-    char *srcP = {0};
-    char *destOvUDP = {0};
+    char destOvIP[32] = "";
+    char srcP[32] = "";
+    char destOvUDP[32] = "";
 
     //read send_config.txt destination overlay IP, the source port, and then the destination port for the overlay UDP header
-    if(fscanf(config_in, "%s %s %s", destOvIP, srcP, destOvUDP) == 0) {
+    if(fscanf(config_in, "%s %s %s", destOvIP, srcP, destOvUDP) != 3) {
         //if the file didn't open/all the info wasn't there
         perror("fscanf send_config.txt");
+        fclose(config_in);
         return;
     }
 
     //close send_config.txt
     fclose(config_in);
 
-    /*find the size of send_body.txt. Jump to the end with fseek, read the position with ftell, 
-    then go back to the start with rewind. */
     //assume host WILL have send_body.txt
-    FILE *in = fopen("send_body.txt", "rb");
-    if (!in) { perror("send_body.txt"); return; }
+    FILE *body_file = fopen("send_body.txt", "rb");
+    //if not error
+    if (!body_file) { perror("send_body.txt"); return; }
 
-    if (fseek(in, 0, SEEK_END) != 0) {
+    //get the end of the file
+    if (fseek(body_file, 0, SEEK_END) != 0) {
         perror("fseek");
-        fclose(in);
+        fclose(body_file);
         return;
     }
 
     //get the size of the body file
-    char *size = (char *) ftell(in); //gulp
+    long size = ftell(body_file);
+    //then change to network byte order for later! (with htonl)
+    uint32_t net_size = htonl((uint32_t)size);
 
+    //go back to file beginning
+    rewind(body_file);
 
-    //send size ALLEGEDLY
-    // apparently you are supposed to traverse the graph to find the host's router
-    // and that becomes the next ip
-    int n = cs3516_send(sock, size, sizeof size, inet_addr("67"));
+    //Create some packet header variables from what we alr know/have
+    const char *my_overlay_ip = cfg->hosts[me].overlay_ip; //find overlay ip
+    uint16_t ident = 0; //assign the identification field as 0 so the reciever knows its the "size" packet
+    unsigned char pkt[MAXPAYLOAD + 100]; //room for header and payload
 
-    rewind(in); //go back to file beginning
+    //Find this hosts router using the hlinks array
+    int my_id = cfg->hosts[me].id; //get the current hosts actual id
+    int my_router = -1; //where we will save this hosts corresponding router (-1 = "none")
 
-
-    // I think you are supposed to send the send_body and can probably get rid of most of this stuff
-
-    //open "received" so that bytes are APPENDED and treated as binary.
-    FILE *out = fopen("received", "ab");
-    if (!out) { perror("received"); return; }
-
-    unsigned char buf[MAXPAYLOAD];
-    // size_t n;
-    int packets = 0;
-    /* TODO 3: loop: read up to MAXPAYLOAD bytes with fread (what does it return?),
-     *         write exactly the bytes you read to out with fwrite, count the packet.
-     *         Stop when fread returns 0. */
-
-    while((n = fread(buf, 1, MAXPAYLOAD, in)) > 0) {
-        if(fwrite(buf, n, MAXPAYLOAD, out) != 0) {
-            packets++;
+    //Search through the host-router links to find our corresponding router
+    for(int i = 0; i < cfg->n_hlinks; i++){ //for each link...
+        if (cfg->hlinks[i].host_id == my_id){ //if a link with my_id is found...
+            my_router = find_router_by_id(cfg, cfg->hlinks[i].router_id);
+            break; //exit loop early bc we found the router
         }
     }
 
+    //If we couldn't find a matching router (edge case)
+    if (my_router == -1){
+        perror("no corresponding router");
+        fclose(body_file);
+        return;
+    }
+
+    //convert the router from a string to an unsigned 32 bit int
+    uint32_t next_hop = inet_addr(cfg->routers[my_router].real_ip);
+
+    //make the size packet!!!
+    int n = build_packet(pkt, //buffer being filled with the header we're making
+                         my_overlay_ip, //the curr hosts IP
+                         destOvIP, //the dest hosts IP
+                         ident, //packet type ("size" packet in this case)
+    /*       :-3      */ cfg->default_ttl, //give the packet the given cfg's ttl (should alr be assigned)
+                         atoi(srcP), //source port
+                         atoi(destOvUDP), //dest overlay UDP
+                         &net_size, //payload (in this case, just the size!)
+                         sizeof(net_size)); //payload size
+
+    //Send packet!!!, throw error if failed
+    if (n < 0 || cs3516_send(sock, pkt, n, next_hop) < 0) {
+    fprintf(stderr, "failed to send size packet\n");
+    fclose(body_file);
+    return;
+    }
+
+    //increment the packet num identifier bc we just sent a packet (duh)
+    ident++;
+
+    //make buffer to hold file contents as we read them
+    unsigned char buf[MAXPAYLOAD];
+
+    //read the body file!!
+    while((n = fread(buf, 1, MAXPAYLOAD, body_file)) > 0){ //while the body file has content to read...
+        //build + send packet
+        int next_packet = build_packet(pkt, my_overlay_ip, destOvIP, ident, cfg->default_ttl, atoi(srcP), atoi(destOvUDP), buf, n);
+
+        //Send packet, throw error if failed
+        if( next_packet < 0 || cs3516_send(sock, pkt, next_packet, next_hop) < 0){
+            perror("failed to send body packet");
+            break;
+        }
+
+        //increment packets sent
+        ident++;
+    }
+
+    //close body file
+    fclose(body_file);
+
+    //silence warnings
     (void)cfg; 
     (void)me; 
     (void)sock;
@@ -190,9 +239,8 @@ static uint32_t file_size = 0;
 static uint32_t received_bytes = 0;
 
 static void host_handle_packet(const struct config *cfg, int me, char *buf, int n) {
-
-    /* TODO 2: open "received" so that bytes are APPENDED and treated as binary.
-     *         Which fopen mode does that? */
+    /* open "received" so that bytes are APPENDED and treated as binary.
+     * Which fopen mode does that? */
 
     struct parsed_packet pkt;
 
@@ -275,15 +323,87 @@ static void host_handle_packet(const struct config *cfg, int me, char *buf, int 
 
 /* ---------- TODO 3 : router forwards a packet ----------
  * Called for every packet that arrives at a router. Steps, in order:
- *   subtract 1 from the TTL; if it is 0, log TTL_EXPIRED and stop;
- *   look up the destination; if there is no match, log NO_ROUTE_TO_HOST and stop;
- *   otherwise log SENT_OKAY with the next hop and send it. */
+ *   1) subtract 1 from the TTL; if it is 0, log TTL_EXPIRED and stop;
+ *   2) look up the destination; if there is no match, log NO_ROUTE_TO_HOST and stop;
+ *   3) otherwise log SENT_OKAY with the next hop and send it. */
 static void router_handle_packet(const struct config *cfg, int me, int sock, char *buf, int n) {
+    struct parsed_packet pkt; //temp copy so we can read header
+    //make sure the packets recieved is in the correct format, as well as log the IP and UDP headers
+    if (parse_packet(buf, n, &pkt) != 0) {
+        fprintf(stderr, "Invalid overlay packet\n");
+        return;
+    }
+
+    struct iphdr *ip = (struct iphdr *)buf; //read the first 20 bytes to retrieve the IP header, hold ACTUAL buffer not copy
+    uint16_t ident = ntohs(ip->id); //convert back to host-byte order
+
+    const char *next_ip = NULL; //real IP of the next hop
+
+    //Subtract 1 from the ttl if it isn't currently 1 (will become 0!!)
+    if (ip->ttl > 1) {//if ttl wont expire...
+        ip->ttl--;
+    } else { //if ttle expired...
+        perror("PACKET TTL EXPIRED");
+        return;
+    }
+
+    uint32_t dest = ntohl(ip->daddr); //prefix_net is host order
+
+    //vars to hold the host with the best-matching prefix
+    int best = -1;
+    int best_len = -1;
+
+    //using a mask, find the best prefix matching
+    for (int i = 0; i < cfg->n_hlinks; i++) { //for every host in cfg...
+        //note the length of the current prefix...
+        int len = cfg->hlinks[i].prefix_len;
+        //create the prefix mask for comparison
+        uint32_t mask = (len == 0) ? 0 : (0xFFFFFFFFu << (32 - len));
+        if ((dest & mask) == (cfg->hlinks[i].prefix_net & mask) && len > best_len) { //if the current prefix matches AND is longer than the old best...
+            //make the current host the new best
+            best = i;
+            best_len = len;
+        }
+    }
+
+    if (best >= 0) {//if a match was found...
+        if (cfg->hlinks[best].router_id == cfg->routers[me].id) { //if the next IP is connected to THIS router...
+            //get the best next hosts id
+            int h = find_host_by_id(cfg, cfg->hlinks[best].host_id);
+            if (h >= 0){//if an id was found...
+                //log the next hop's IP
+                next_ip = cfg->hosts[h].real_ip;
+            } else {
+                perror("NO MATCHING PREFIX FOR PACKET");
+                return;
+            }
+        } else { //if the next destination belongs to a DIFFERENT router...
+            //get the best next router's id
+            int r = find_router_by_id(cfg, cfg->hlinks[best].router_id);
+            if (r >= 0){ //if an id was found...
+                //log the next hop's IP
+                next_ip = cfg->routers[r].real_ip;
+            } else {
+                perror("NO MATCHING PREFIX FOR PACKET");
+                return;
+            }
+        }
+    } else { //if a prefix match wasn't found...
+        perror("NO MATCHING PREFIX FOR PACKET");
+        return;
+    }
+
+    //send the packet to the next hop, catch if failed
+    if (cs3516_send(sock, buf, n, inet_addr(next_ip)) < 0) {
+        perror("SEND FAILED");
+        return;
+    }
+
+    //silence warnings
     (void)cfg; 
     (void)me; 
     (void)sock; 
     (void)buf;
-    printf("router_handle_packet: TODO (got %d bytes)\n", n);
 }
 
 /* ---------- TODO 4: write received_stats.txt ----------
