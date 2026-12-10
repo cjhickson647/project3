@@ -87,7 +87,22 @@ decreasing from 3 to 2. The annotated capture is saved as tests/wireshark_annota
 
 
 3. AI USAGE
-
+ 1) (Emma) AI was used to help impliment the longest prefix matching rule, specifically, creating the mask and comparing it to other prefixes.
+    The piece of code added from AI was:
+    /*
+    //create the prefix mask for comparison
+       uint32_t mask = (len == 0) ? 0 : (0xFFFFFFFFu << (32 - len));
+       if ((dest & mask) == (cfg->hlinks[i].prefix_net & mask) && len > best_len) {
+    */
+    Useful Notes About Understanding:
+    - 0xFFFFFFFFu is 32 ones in binary, and the trailing u makes the number an unsigned int
+    - The 32 represents the maximum ammount of bits in an IP address, and we subtract the length (len) of the current prefix to
+        make the mask have only as many 1's as we need, so the mask for a /24 prefix would look like 11111111 11111111 11111111 00000000
+    - the '?' char works like: "condition ? value_if_true : value_if_false", so in english the line is read: "If the length
+        of the current prefix is 0, then there should be a mask of 0 assigned (all prefixes match), otherwise calculate the mask."
+    This piece of code works by applying the current mask to the destination address ("dest & mask" piece of code) and the prefix 
+    ("cfg->hlinks[i].prefix_net & mask" piece of code) to remove the trailing parts of the IPs that dont need to be compared, and then 
+    checking if they match, AND if they have the most bits so far (longest prefix match!)
 
 
 

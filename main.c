@@ -189,7 +189,7 @@ static void host_send_file(const struct config *cfg, int me, int sock) {
                          sizeof(net_size)); //payload size
 
     //Send packet!!!, throw error if failed
-    if (n < 0 || cs3516_send(sock, pkt, n, next_hop) < 0) {
+    if (n < 0 || cs3516_send(sock,(char *) pkt, n, next_hop) < 0) {
     fprintf(stderr, "failed to send size packet\n");
     fclose(body_file);
     return;
@@ -207,14 +207,20 @@ static void host_send_file(const struct config *cfg, int me, int sock) {
         int next_packet = build_packet(pkt, my_overlay_ip, destOvIP, ident, cfg->default_ttl, atoi(srcP), atoi(destOvUDP), buf, n);
 
         //Send packet, throw error if failed
-        if( next_packet < 0 || cs3516_send(sock, pkt, next_packet, next_hop) < 0){
+        if( next_packet < 0 || cs3516_send(sock,(char *) pkt, next_packet, next_hop) < 0){
             perror("failed to send body packet");
             break;
         }
 
         //increment packets sent
         ident++;
+
+        //Add a 1ms pause between sending packets, added to help reduce packet loss while sending large files
+        usleep(1000);
     }
+
+    //Print out sent file info
+    printf("Sent file: %ld bytes, %u packets\n", size, (unsigned)ident);
 
     //close body file
     fclose(body_file);
@@ -338,12 +344,22 @@ static void router_handle_packet(const struct config *cfg, int me, int sock, cha
     uint16_t ident = ntohs(ip->id); //convert back to host-byte order
 
     const char *next_ip = NULL; //real IP of the next hop
+    //vars being converted to text format to be printed to log later
+    char src_ip[INET_ADDRSTRLEN], dst_ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &ip->saddr, src_ip, sizeof src_ip);
+    inet_ntop(AF_INET, &ip->daddr, dst_ip, sizeof dst_ip);
 
     //Subtract 1 from the ttl if it isn't currently 1 (will become 0!!)
     if (ip->ttl > 1) {//if ttl wont expire...
         ip->ttl--;
     } else { //if ttle expired...
-        perror("PACKET TTL EXPIRED");
+        //Open the log file
+        FILE *logf = fopen("ROUTER_control.txt", "a");
+        //log the ttl expiration in the log file
+        if (logf){ //if the file opened...
+            fprintf(logf, "%ld %s %s %u TTL_EXPIRED\n", (long)time(NULL), src_ip, dst_ip, (unsigned)ident); 
+            fclose(logf); 
+        }
         return;
     }
 
@@ -374,7 +390,13 @@ static void router_handle_packet(const struct config *cfg, int me, int sock, cha
                 //log the next hop's IP
                 next_ip = cfg->hosts[h].real_ip;
             } else {
-                perror("NO MATCHING PREFIX FOR PACKET");
+                //Open the log file
+                FILE *logf = fopen("ROUTER_control.txt", "a");
+                //log that there was no route to the host
+                if (logf){ //if the file opened...
+                    fprintf(logf, "%ld %s %s %u NO_ROUTE_TO_HOST\n", (long)time(NULL), src_ip, dst_ip, (unsigned)ident); 
+                    fclose(logf); 
+                }
                 return;
             }
         } else { //if the next destination belongs to a DIFFERENT router...
@@ -384,12 +406,24 @@ static void router_handle_packet(const struct config *cfg, int me, int sock, cha
                 //log the next hop's IP
                 next_ip = cfg->routers[r].real_ip;
             } else {
-                perror("NO MATCHING PREFIX FOR PACKET");
+                //Open the log file
+                FILE *logf = fopen("ROUTER_control.txt", "a");
+                //log that there was no route to the router
+                if (logf){ //if the file opened...
+                    fprintf(logf, "%ld %s %s %u NO_ROUTE_TO_HOST\n", (long)time(NULL), src_ip, dst_ip, (unsigned)ident); 
+                    fclose(logf); 
+                }
                 return;
             }
         }
     } else { //if a prefix match wasn't found...
-        perror("NO MATCHING PREFIX FOR PACKET");
+        //Open the log file
+        FILE *logf = fopen("ROUTER_control.txt", "a");
+        //log that there was no route to the router
+        if (logf){ //if the file opened...
+            fprintf(logf, "%ld %s %s %u NO_ROUTE_TO_HOST\n", (long)time(NULL), src_ip, dst_ip, (unsigned)ident); 
+            fclose(logf); 
+        }
         return;
     }
 
@@ -397,6 +431,14 @@ static void router_handle_packet(const struct config *cfg, int me, int sock, cha
     if (cs3516_send(sock, buf, n, inet_addr(next_ip)) < 0) {
         perror("SEND FAILED");
         return;
+    }
+
+    //Open the log file
+    FILE *logf = fopen("ROUTER_control.txt", "a");
+    //log that the packet was successfully sent
+    if (logf) { //if the file opened...
+        fprintf(logf, "%ld %s %s %u SENT_OKAY %s\n", (long)time(NULL), src_ip, dst_ip, (unsigned)ident, next_ip); 
+        fclose(logf);
     }
 
     //silence warnings
