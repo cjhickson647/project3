@@ -18,7 +18,9 @@ To remove compiled files:
 Running:
 
 Each node runs as a separate instance of the same executable. All nodes use the same configuration file, 
-but each has its own working directory for input and output files.
+but each has its own working directory for input and output files. The following examples assume each terminal
+starts in the project root. Run each node in a separate terminal, starting routers and receivers
+before senders.
 
 For example, to start Router 1 from its working directory:
 
@@ -56,19 +58,32 @@ Test 2: TTL Expiration
 Configuration: Set the default TTL to 1 and send a packet from Host 4 to Host 5.
 Expected: Router 1 decrements the TTL to 0, drops the packet, and records TTL_EXPIRED in ROUTER_control.txt. Host 5 does not receive the packet.
 Result: PASS - Router 1 correctly dropped both packets when TTL reached zero. TTL_EXPIRED logged to ROUTER_control.txt.
+Expected log:
+UNIXTIME 1.2.3.1 4.5.6.1 0 TTL_EXPIRED
+UNIXTIME 1.2.3.1 4.5.6.1 1 TTL_EXPIRED
 
 Test 3: No Matching Route
 Configuration: Send a packet to an overlay destination that does not match any configured prefix, such as 9.9.9.9.
 Expected: Router 1 drops the packet and records NO_ROUTE_TO_HOST in ROUTER_control.txt.
 Result: PASS - Router 1 correctly identified the unreachable destination and logs to ROUTER_control.txt
+Expected log:
+UNIXTIME 1.2.3.1 9.9.9.9 0 NO_ROUTE_TO_HOST
+UNIXTIME 1.2.3.1 9.9.9.9 1 NO_ROUTE_TO_HOST
 
 Test 4: Longest-Prefix Matching
 Configuration: Add an overlapping prefix to the configuration file and send a packet matching both prefixes.
 Expected: The router chooses the route with the longest matching prefix and records SENT_OKAY with the correct next hop.
+Result: PASS - Router 1 selected the more specific 4.5.6.0/25 prefix over 4.5.6.0/24. Both packets were 
+forwarded to Router 3 (127.0.0.103), as confirmed by SENT_OKAY entries in ROUTER_control.txt.
+Expected log:
+UNIXTIME 1.2.3.1 4.5.6.1 0 SENT_OKAY 127.0.0.103
+UNIXTIME 1.2.3.1 4.5.6.1 1 SENT_OKAY 127.0.0.103
 
 Test 5: Missing Packet Detection
 Configuration: Deliver packets with identification numbers 0, 1, 3, and 4, omitting packet 2.
 Expected: The receiving host reports packet 2 as missing when terminated.
+Result: PASS - A 3500-byte file was transmitted with packet ID 2 intentionally omitted. Host 5 received 4 packets
+totaling 2500 data bytes and correctly reported packet ID 2 as missing.
 
 Test 6: Binary File Transfer
 Configuration: Use a send_body file containing arbitrary binary data.
@@ -109,6 +124,21 @@ decreasing from 3 to 2. The annotated capture is saved as tests/wireshark_annota
     This piece of code works by applying the current mask to the destination address ("dest & mask" piece of code) and the prefix 
     ("cfg->hlinks[i].prefix_net & mask" piece of code) to remove the trailing parts of the IPs that dont need to be compared, and then 
     checking if they match, AND if they have the most bits so far (longest prefix match!)
+
+2) (Conner) ChatGPT (OpenAI) was used to assist with understanding project requirements, reviewing C code, 
+debugging the receiver implementation, and developing the test plan.
+
+Tool: ChatGPT
+
+What I asked: Questions about constructing and parsing overlay IPv4/UDP packets, interpreting identification 
+fields, tracking missing packets, handling duplicate packets, and verifying the implementation using Wireshark.
+
+Changes: AI suggestions were reviewed before implementation. Some suggestions were simplified or rejected. 
+For example, ChatGPT suggested reconstructing received files in packet identification order, but this was 
+not implemented because the specification did not require reordering.
+
+ChatGPT also helped design the seven test cases and interpret packet captures. The tests were performed 
+manually, and results were verified against the program's output and Wireshark.
 
 
 
@@ -157,5 +187,9 @@ not handled.
 A missing packet at the end of a transfer cannot be detected using the highest received identification number,
 as noted in the project specification.
 
-The sender will pause 1 ms between sending packets. This can cause a slight delay sending packets but decreases the ammount
-of packets dropped by larger files.
+The receiver uses a single global array to track received packet identification numbers, rather than maintaining 
+separate tracking for each sender. As a result, multiple sequential transfers to the same receiving process
+may be incorrectly identified as duplicate packets, causing incorrect file reconstruction and statistics.
+
+The sender introduces a 1 ms delay between transmitted packets to reduce packet loss during large transfers.
+This slightly reduces transmission throughput.
