@@ -87,12 +87,18 @@ decreasing from 3 to 2. The annotated capture is saved as tests/wireshark_annota
 
 
 3. AI USAGE
- 1) (Emma) AI was used to help impliment the longest prefix matching rule, specifically, creating the mask and comparing it to other prefixes.
+ 1) (Emma) AI was used to help implement the longest prefix matching rule, specifically, creating the mask and comparing it to other prefixes.
+    Tool: Claude 5.5
+    What I asked: "Can you help me with adding a check for the longest prefix matching between the destination address (dest) and
+        the current hosts prefix (hlinks[i].prefix_net)?"
+    Changes: No changes were made to the code given by the AI
     The piece of code added from AI was:
     /*
     //create the prefix mask for comparison
        uint32_t mask = (len == 0) ? 0 : (0xFFFFFFFFu << (32 - len));
        if ((dest & mask) == (cfg->hlinks[i].prefix_net & mask) && len > best_len) {
+        ...
+       }
     */
     Useful Notes About Understanding:
     - 0xFFFFFFFFu is 32 ones in binary, and the trailing u makes the number an unsigned int
@@ -133,8 +139,7 @@ Source overlay UDP port: 5000
 Destination overlay UDP port: 6000
 UDP length: 53 bytes (0x0035)
 
-All inspected fields matched their expected values. The multi-byte fields were correctly represented inn
-etwork byte order, and the payload length matched the transmitted data.
+All inspected fields matched their expected values. The multi-byte fields were correctly represented in network byte order, and the payload length matched the transmitted data.
 
 Result: PASS - No defects were found in the inspected packet construction behavior.
 
@@ -151,3 +156,6 @@ not handled.
 
 A missing packet at the end of a transfer cannot be detected using the highest received identification number,
 as noted in the project specification.
+
+The sender will pause 1 ms between sending packets. This can cause a slight delay sending packets but decreases the ammount
+of packets dropped by larger files.

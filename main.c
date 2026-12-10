@@ -131,9 +131,9 @@ static void host_send_file(const struct config *cfg, int me, int sock) {
     fclose(config_in);
 
     //assume host WILL have send_body.txt
-    FILE *body_file = fopen("send_body.txt", "rb");
+    FILE *body_file = fopen("send_body", "rb");
     //if not error
-    if (!body_file) { perror("send_body.txt"); return; }
+    if (!body_file) { perror("send_body"); return; }
 
     //get the end of the file
     if (fseek(body_file, 0, SEEK_END) != 0) {
